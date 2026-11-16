@@ -1,22 +1,81 @@
-Akshay Singh Thakur@DESKTOP-9K347PC MINGW64 ~/eclipse-workspace/OnlineBankingSystem (main)
-$ git add .gitignore
+# Payments Ledger
 
-Akshay Singh Thakur@DESKTOP-9K347PC MINGW64 ~/eclipse-workspace/OnlineBankingSystem (main)
-$ git commit -m "Added gitignore"
-[main 1d91532] Added gitignore
- 1 file changed, 5 insertions(+)
- create mode 100644 .gitignore
+An educational Spring Boot 3 / PostgreSQL payments-ledger project. It demonstrates double-entry accounting, idempotent transfer requests, account locking, a transactional outbox, Kafka event consumption, and Prometheus/Grafana monitoring.
 
-Akshay Singh Thakur@DESKTOP-9K347PC MINGW64 ~/eclipse-workspace/OnlineBankingSystem (main)
-$ git push
-Enumerating objects: 4, done.
-Counting objects: 100% (4/4), done.
-Delta compression using up to 4 threads
-Compressing objects: 100% (2/2), done.
-Writing objects: 100% (3/3), 325 bytes | 325.00 KiB/s, done.
-Total 3 (delta 1), reused 0 (delta 0), pack-reused 0 (from 0)
-remote: Resolving deltas: 100% (1/1), completed with 1 local object.
-To https://github.com/akshaythakur3/Online-Banking-System.git
-   bb68069..1d91532  main -> main
+> **Not a real banking system.** The demo has no authentication or authorization, and account creation can fund arbitrary opening balances through a platform clearing account. Do not expose it to the public internet or use it to hold or move real money.
 
-Akshay Singh Thakur@DESKTOP-9K347PC MINGW64 ~/eclipse-workspace/OnlineBankingSystem (main)
+## Features
+
+- Every transfer writes a debit and an equal credit in the same PostgreSQL transaction.
+- Account balances are updated transactionally and constrained to two decimal places.
+- Transfers lock account rows in a deterministic order; account entities also use an optimistic version column.
+- `Idempotency-Key` serializes duplicate requests and prevents a key from being reused for a different request.
+- A transfer and its outbox event commit together. A scheduled publisher sends outbox events to Kafka; a demo fraud-review consumer deduplicates events.
+- Actuator exposes health and Prometheus metrics; a sample Grafana dashboard is provisioned.
+- Flyway owns the schema, and Testcontainers tests use a real PostgreSQL instance for concurrency and idempotency behavior.
+
+## Run the full local stack
+
+Requirements: Docker Compose. From this directory:
+
+```sh
+docker compose up --build
+```
+
+Services:
+
+| Service | URL / details |
+| --- | --- |
+| API | `http://localhost:8080` |
+| Health | `http://localhost:8080/actuator/health` |
+| Prometheus metrics | `http://localhost:8080/actuator/prometheus` |
+| Prometheus UI | `http://localhost:9090` |
+| Grafana | `http://localhost:3000` (local demo login: `admin` / `admin`) |
+
+The Compose defaults are development-only credentials. To override them, copy `.env.example` to `.env` and set your local values before starting the stack. Do not use the example credentials outside a local demo.
+
+Stop the stack with `docker compose down`. Add `-v` only when you intentionally want to delete the local database volume.
+
+## API examples
+
+Create a USD account with a demo opening balance:
+
+```sh
+curl -X POST http://localhost:8080/api/accounts \
+  -H "Content-Type: application/json" \
+  -d '{"ownerReference":"customer-123","name":"Checking","currency":"USD","initialBalance":500.00}'
+```
+
+Create a zero-balance account by setting `initialBalance` to `0.00`. Use the returned account IDs for a transfer:
+
+```sh
+curl -X POST http://localhost:8080/api/transfers \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: payment-2025-0001" \
+  -d '{"sourceAccountId":"SOURCE_UUID","destinationAccountId":"DESTINATION_UUID","amount":25.00,"description":"Invoice 42"}'
+```
+
+Send the same request with the same idempotency key to receive the original transfer result without charging twice. Reusing the key with a different request returns a conflict.
+
+Other endpoints:
+
+- `GET /api/accounts?ownerReference=customer-123`
+- `GET /api/accounts/{accountId}`
+- `GET /api/accounts/{accountId}/entries`
+- `GET /api/transfers/{transferId}`
+
+## Run tests
+
+```sh
+mvn test
+```
+
+`TransferServiceTest` runs without external services. `PaymentLedgerConcurrencyTest` uses Testcontainers and is skipped when Docker is unavailable; with Docker, it verifies concurrent transfers, balanced ledger entries, and simultaneous idempotent retries against PostgreSQL.
+
+## Design notes
+
+- Transfer amounts are positive USD values with up to two fractional digits.
+- The seeded platform clearing account represents demo opening funds; it is not a real source of money.
+- The Kafka fraud-check consumer is an illustrative event consumer, not a production fraud-detection system.
+- The outbox is intentionally at-least-once: consumers must remain idempotent. The demo consumer records event IDs in PostgreSQL.
+- Before production use, add authentication/authorization, audit and reconciliation procedures, secrets management, rate limits, operational alerting, and a compliant payment-provider integration.
